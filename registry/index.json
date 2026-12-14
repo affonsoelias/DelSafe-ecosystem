@@ -1,5 +1,54 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-11-25T00:45:00Z",
-  "packages": []
+  "updated_at": "2026-12-14T02:39:11Z",
+  "packages": [
+    {
+      "name": "delsafe-sqlite",
+      "version": "0.1.0",
+      "description": "Safe SQLite3 database driver and prepared-statement bindings for DelSafe",
+      "author": "Affonso Elias",
+      "license": "MIT",
+      "entry": "src/delsafe_sqlite.dels",
+      "git": "https://github.com/affonsoelias/delsafe-ecosystem.git",
+      "tag": "delsafe-sqlite-v0.1.0",
+      "commit": "de2ce9480f5f04d684e60b75535ccd3d9f12e536",
+      "subdir": "packages/delsafe-sqlite",
+      "checksum": "6bf85de46e29934a5c9959ca415585e01b73bb92a5dfcd488f2a640188782eaf",
+      "signature": "9ed7623786e5daabd82a4ecd047fff56895059b2ac3905a8abe7aa625390e4db",
+      "published_at": "2026-12-13T23:38:51Z",
+      "downloads": 1
+    },
+    {
+      "name": "delsafe-jwt",
+      "version": "0.1.0",
+      "description": "RFC 7519 JSON Web Token (HS256) claims builder, signer, and verifier for DelSafe",
+      "author": "Affonso Elias",
+      "license": "MIT",
+      "entry": "src/delsafe_jwt.dels",
+      "git": "https://github.com/affonsoelias/delsafe-ecosystem.git",
+      "tag": "delsafe-jwt-v0.1.0",
+      "commit": "de2ce9480f5f04d684e60b75535ccd3d9f12e536",
+      "subdir": "packages/delsafe-jwt",
+      "checksum": "56f27260b0175f6c9472674ed9a8cd038b7ba1a910ae8fecdc61652e87642ed3",
+      "signature": "c9e952522780608aceaaf32a0b6f64d2676a32581f0d8c53b579b2fd5b01a778",
+      "published_at": "2026-12-13T23:38:56Z",
+      "downloads": 1
+    },
+    {
+      "name": "delsafe-dotenv",
+      "version": "0.1.0",
+      "description": "Lightweight .env configuration file parser and environment loader for DelSafe",
+      "author": "Affonso Elias",
+      "license": "MIT",
+      "entry": "src/delsafe_dotenv.dels",
+      "git": "https://github.com/affonsoelias/delsafe-ecosystem.git",
+      "tag": "delsafe-dotenv-v0.1.0",
+      "commit": "de2ce9480f5f04d684e60b75535ccd3d9f12e536",
+      "subdir": "packages/delsafe-dotenv",
+      "checksum": "100409f3b8f4fe05dc3ac13e5754754c287aee370bb6dde4481b9051ca151bb0",
+      "signature": "71029c8b3ec409477149965c5621550b3163a76f65539ff40663ec6448536772",
+      "published_at": "2026-12-13T23:38:59Z",
+      "downloads": 1
+    }
+  ]
 }

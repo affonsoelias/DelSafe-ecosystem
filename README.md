@@ -6,18 +6,40 @@ Unlike the core compiler repository ([`affonsoelias/delsafe`](https://github.com
 
 ---
 
+## 📦 Official Reference Packages (`v0.1.0`)
+
+| Package | Version | License | Source | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| **`delsafe-sqlite`** | `0.1.0` | MIT | [`packages/delsafe-sqlite`](packages/delsafe-sqlite) | Safe SQLite3 database driver and prepared-statement bindings (`system_libs: ["sqlite3"]`) |
+| **`delsafe-jwt`** | `0.1.0` | MIT | [`packages/delsafe-jwt`](packages/delsafe-jwt) | RFC 7519 JSON Web Token (HS256) claims builder, signer, and verifier |
+| **`delsafe-dotenv`** | `0.1.0` | MIT | [`packages/delsafe-dotenv`](packages/delsafe-dotenv) | Lightweight `.env` configuration file parser and environment loader |
+
+### Quick Install & Test
+
+```bash
+# Search the registry
+delsafec pkg search ""
+
+# Add packages to any DelSafe project
+delsafec pkg add delsafe-sqlite
+delsafec pkg add delsafe-jwt
+delsafec pkg add delsafe-dotenv
+
+# Verify package tests across both Free Pascal and C99 backends
+delsafec test --target=all
+```
+
+---
+
 ## 🏛️ Repository Structure
 
 - **`packages/`**: Official, co-official, and community package directories / repositories.
 - **`registry/`**: Public package registry catalog:
   - [`registry/index.json`](registry/index.json) — SemVer-indexed metadata mapping short package names (`delsafec pkg search`, `delsafec pkg add`, `delsafec pkg publish`) to verified checksums and package sources.
 
-### Planned Official & Co-Official Packages
-- **`delsafe-sql`**: Unified database drivers (SQLite, PostgreSQL, MySQL/MariaDB, Firebird) for DelSafe applications and backends.
-- **`delsafe-jwt`**: Native JSON Web Token signing, verification, and authentication helpers.
-- **`delsafe-http-client`**: Native HTTP/HTTPS client for consuming external APIs.
-- **`delsafe-dotenv`**: Lightweight `.env` configuration loader for servers and CLI tools.
-- **`delsafe-log`**: Structured logging utilities for DelSafe services and applications.
+### Future Planned Official & Co-Official Packages
+- **`delsafe-sql`**: Unified database drivers (PostgreSQL, MySQL/MariaDB, Firebird alongside SQLite) for DelSafe applications and backends.
+- **`delsafe-log`**: Extended structured log sinks and rotation utilities for DelSafe services.
 
 ---
 
@@ -26,8 +48,8 @@ Unlike the core compiler repository ([`affonsoelias/delsafe`](https://github.com
 All packages distributed through the DelSafe ecosystem follow three core safety guarantees:
 
 1. **Cryptographic Lockfile (`delsafe.lock`)**: Installed dependencies record exact source hashes and verification digests for strictly reproducible builds.
-2. **Supply-Chain Auditing (`delsafec audit`)**: Validates installed dependency integrity against SHA-256 digests and flags tampered packages or unencrypted sources.
-3. **Static Ownership & Type Safety**: External libraries are checked under DelSafe's static type system and Borrow Checker guarantees (`borrow`, `mut borrow`, `take`).
+2. **Supply-Chain Auditing (`delsafec pkg audit`)**: Validates installed dependency integrity against canonical SHA-256 digests and flags tampered packages or unencrypted sources.
+3. **Static Ownership & Type Safety**: External libraries are checked under DelSafe's static type system and Borrow Checker guarantees (`borrow`, `mut borrow`, `take`), and verified by automated CI across Linux and Windows (`delsafec --check-only` + `delsafec test --target=all`).
 
 ---
 
