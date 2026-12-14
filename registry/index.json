@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "updated_at": "2026-12-14T02:39:11Z",
+  "updated_at": "2026-12-14T02:40:51Z",
   "packages": [
     {
       "name": "delsafe-sqlite",
@@ -43,11 +43,11 @@
       "entry": "src/delsafe_dotenv.dels",
       "git": "https://github.com/affonsoelias/delsafe-ecosystem.git",
       "tag": "delsafe-dotenv-v0.1.0",
-      "commit": "de2ce9480f5f04d684e60b75535ccd3d9f12e536",
+      "commit": "2fbb99ccd0a28fccb3c0305c2d13150d0a6862e5",
       "subdir": "packages/delsafe-dotenv",
-      "checksum": "100409f3b8f4fe05dc3ac13e5754754c287aee370bb6dde4481b9051ca151bb0",
-      "signature": "71029c8b3ec409477149965c5621550b3163a76f65539ff40663ec6448536772",
-      "published_at": "2026-12-13T23:38:59Z",
+      "checksum": "c6f3e1a1ec7394cf30bf4e9d59dec32c4284064b38782184e9d7d517624229ac",
+      "signature": "600b422c5f604925a27ac06e55eaa314100f92d55da7434249eae0e204772428",
+      "published_at": "2026-12-13T23:40:51Z",
       "downloads": 1
     }
   ]
