@@ -1,0 +1,341 @@
+/// Lightweight .env configuration file parser and environment loader for DelSafe.
+module delsafe_dotenv;
+
+interface
+
+type
+    DotEnvError = enum
+        FileNotFound,
+        ReadFailed,
+        ParseError,
+        InvalidKey,
+        EnvWriteFailed
+    end enum;
+
+    DotEnvEntry = record
+        key: String;
+        env_val: String;
+    end record;
+
+    DotEnv = record
+        entries: array of DotEnvEntry;
+    end record;
+
+pub function Parse(borrow content: String) return Result<DotEnv, DotEnvError>;
+pub function LoadFile(borrow path: String) return Result<DotEnv, DotEnvError>;
+pub function EntryCount(borrow env: DotEnv) return Int32;
+pub function Has(borrow env: DotEnv; borrow key: String) return Bool;
+pub function Get(borrow env: DotEnv; borrow key: String) return Option<String>;
+pub function GetOr(borrow env: DotEnv; borrow key, fallback: String) return String;
+pub function GetInt(borrow env: DotEnv; borrow key: String) return Option<Int32>;
+pub function GetBool(borrow env: DotEnv; borrow key: String) return Option<Bool>;
+pub function ApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError>;
+pub function LoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError>;
+pub function DotEnvErrorName(err: DotEnvError) return String;
+
+implementation
+
+pub function DotEnvErrorName(err: DotEnvError) return String is
+begin
+    match err do
+        DotEnvError.FileNotFound => return "FileNotFound";
+        DotEnvError.ReadFailed => return "ReadFailed";
+        DotEnvError.ParseError => return "ParseError";
+        DotEnvError.InvalidKey => return "InvalidKey";
+        DotEnvError.EnvWriteFailed => return "EnvWriteFailed";
+    end match;
+    return "Unknown";
+end DotEnvErrorName;
+
+function IsValidEnvKey(borrow key: String) return Bool is
+var
+    n, i: UInt32;
+    ch: String;
+    is_alpha, is_num: Bool;
+begin
+    n := Length(borrow key);
+    if n = 0 then
+        return false;
+    end if;
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow key, i);
+        is_alpha := ((ch >= "A") and (ch <= "Z")) or ((ch >= "a") and (ch <= "z")) or (ch = "_");
+        is_num := (ch >= "0") and (ch <= "9");
+        if i = 0 then
+            if not is_alpha then
+                return false;
+            end if;
+        else
+            if (not is_alpha) and (not is_num) then
+                return false;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end IsValidEnvKey;
+
+function ParseQuotedOrUnquoted(borrow raw_val: String; mut borrow out_val: String) return Bool is
+var
+    v: String;
+    n, i: UInt32;
+    quote_ch, ch, esc: String;
+    closed: Bool;
+    after_rest: String;
+begin
+    v := Trim(borrow raw_val);
+    n := Length(borrow v);
+    if n = 0 then
+        out_val := "";
+        return true;
+    end if;
+
+    quote_ch := CharAt(borrow v, 0);
+    if (quote_ch = "'") or (quote_ch = "\"") then
+        out_val := "";
+        i := 1;
+        closed := false;
+        while i < n do
+            ch := CharAt(borrow v, i);
+            if ch = quote_ch then
+                i := i + 1;
+                closed := true;
+                break;
+            end if;
+            if (quote_ch = "\"") and (ch = "\\") then
+                i := i + 1;
+                if i >= n then
+                    return false;
+                end if;
+                esc := CharAt(borrow v, i);
+                if esc = "n" then out_val := out_val + "\n";
+                else if esc = "r" then out_val := out_val + "\r";
+                else if esc = "t" then out_val := out_val + "\t";
+                else if esc = "\\" then out_val := out_val + "\\";
+                else if esc = "\"" then out_val := out_val + "\"";
+                else
+                    out_val := out_val + esc;
+                end if;
+                i := i + 1;
+            else
+                out_val := out_val + ch;
+                i := i + 1;
+            end if;
+        end while;
+        if not closed then
+            return false;
+        end if;
+        // Trailing characters after closing quote must be whitespace or an inline # comment
+        after_rest := Trim(Substring(borrow v, i, n - i));
+        if (after_rest <> "") and (not StartsWith(borrow after_rest, borrow "#")) then
+            return false;
+        end if;
+        return true;
+    end if;
+
+    // Unquoted value: strip inline # comment preceded by whitespace (or starting with #)
+    if quote_ch = "#" then
+        out_val := "";
+        return true;
+    end if;
+    out_val := "";
+    i := 0;
+    while i < n do
+        ch := CharAt(borrow v, i);
+        if (ch = "#") and (i > 0) then
+            if (CharAt(borrow v, i - 1) = " ") or (CharAt(borrow v, i - 1) = "\t") then
+                break;
+            end if;
+        end if;
+        out_val := out_val + ch;
+        i := i + 1;
+    end while;
+    out_val := Trim(borrow out_val);
+    return true;
+end ParseQuotedOrUnquoted;
+
+function FindEntryIndex(borrow entries: array of DotEnvEntry; borrow key: String) return Int32 is
+var
+    n, i: Int32;
+begin
+    n := Int32(Length(borrow entries));
+    i := 0;
+    while i < n do
+        if entries[i].key = key then
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+    return -1;
+end FindEntryIndex;
+
+pub function Parse(borrow content: String) return Result<DotEnv, DotEnvError> is
+var
+    normalized: String;
+    lines: array of String;
+    entries: array of DotEnvEntry;
+    n_lines, li, eq_pos, existing: Int32;
+    line, work, key_part, val_part, parsed_val: String;
+    line_len: UInt32;
+begin
+    SetLength(entries, 0);
+    normalized := Replace(borrow content, "\r\n", "\n");
+    normalized := Replace(borrow normalized, "\r", "\n");
+    lines := Split(borrow normalized, "\n");
+    n_lines := Int32(Length(borrow lines));
+
+    li := 0;
+    while li < n_lines do
+        line := Trim(borrow lines[li]);
+        if (line = "") or StartsWith(borrow line, borrow "#") then
+            li := li + 1;
+            continue;
+        end if;
+
+        work := line;
+        if StartsWith(borrow work, borrow "export ") or StartsWith(borrow work, borrow "export\t") then
+            line_len := Length(borrow work);
+            work := Trim(Substring(borrow work, 6, line_len - 6));
+        end if;
+
+        eq_pos := IndexOf(borrow work, "=");
+        if eq_pos < 0 then
+            return Err(DotEnvError.ParseError);
+        end if;
+
+        key_part := Trim(Substring(borrow work, 0, UInt32(eq_pos)));
+        if not IsValidEnvKey(borrow key_part) then
+            return Err(DotEnvError.InvalidKey);
+        end if;
+
+        line_len := Length(borrow work);
+        val_part := Substring(borrow work, UInt32(eq_pos + 1), line_len - UInt32(eq_pos + 1));
+        parsed_val := "";
+        if not ParseQuotedOrUnquoted(borrow val_part, mut borrow parsed_val) then
+            return Err(DotEnvError.ParseError);
+        end if;
+
+        existing := FindEntryIndex(borrow entries, borrow key_part);
+        if existing >= 0 then
+            entries[existing].env_val := parsed_val;
+        else
+            entries.Push(DotEnvEntry(key: key_part, env_val: parsed_val));
+        end if;
+
+        li := li + 1;
+    end while;
+
+    return Ok(DotEnv(entries: entries));
+end Parse;
+
+pub function LoadFile(borrow path: String) return Result<DotEnv, DotEnvError> is
+var
+    raw: String;
+begin
+    if (Length(borrow path) = 0) or DirExists(borrow path) or (not FileExists(borrow path)) then
+        return Err(DotEnvError.FileNotFound);
+    end if;
+    raw := ReadFile(borrow path);
+    return Parse(borrow raw);
+end LoadFile;
+
+pub function EntryCount(borrow env: DotEnv) return Int32 is
+begin
+    return Int32(Length(borrow env.entries));
+end EntryCount;
+
+pub function Has(borrow env: DotEnv; borrow key: String) return Bool is
+begin
+    return FindEntryIndex(borrow env.entries, borrow key) >= 0;
+end Has;
+
+pub function Get(borrow env: DotEnv; borrow key: String) return Option<String> is
+var
+    idx: Int32;
+begin
+    idx := FindEntryIndex(borrow env.entries, borrow key);
+    if idx < 0 then
+        return None;
+    end if;
+    return Some(env.entries[idx].env_val);
+end Get;
+
+pub function GetOr(borrow env: DotEnv; borrow key, fallback: String) return String is
+var
+    idx: Int32;
+begin
+    idx := FindEntryIndex(borrow env.entries, borrow key);
+    if idx < 0 then
+        return fallback;
+    end if;
+    return env.entries[idx].env_val;
+end GetOr;
+
+pub function GetInt(borrow env: DotEnv; borrow key: String) return Option<Int32> is
+var
+    opt_s: Option<String>;
+begin
+    opt_s := Get(borrow env, borrow key);
+    if not opt_s.is_some then
+        return None;
+    end if;
+    return TryStrToInt(Trim(borrow opt_s.value));
+end GetInt;
+
+pub function GetBool(borrow env: DotEnv; borrow key: String) return Option<Bool> is
+var
+    opt_s: Option<String>;
+    low: String;
+begin
+    opt_s := Get(borrow env, borrow key);
+    if not opt_s.is_some then
+        return None;
+    end if;
+    low := LowerCase(Trim(borrow opt_s.value));
+    if (low = "true") or (low = "1") or (low = "yes") or (low = "on") then
+        return Some(true);
+    end if;
+    if (low = "false") or (low = "0") or (low = "no") or (low = "off") then
+        return Some(false);
+    end if;
+    return None;
+end GetBool;
+
+pub function ApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError> is
+var
+    n, i, applied: Int32;
+    k, v: String;
+begin
+    n := Int32(Length(borrow env.entries));
+    applied := 0;
+    i := 0;
+    while i < n do
+        k := env.entries[i].key;
+        v := env.entries[i].env_val;
+        if not IsValidEnvKey(borrow k) then
+            return Err(DotEnvError.InvalidKey);
+        end if;
+        if overwrite or (not HasEnv(k)) then
+            if not SetEnv(k, v) then
+                return Err(DotEnvError.EnvWriteFailed);
+            end if;
+            applied := applied + 1;
+        end if;
+        i := i + 1;
+    end while;
+    return Ok(applied);
+end ApplyToEnv;
+
+pub function LoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError> is
+var
+    env_res: Result<DotEnv, DotEnvError>;
+begin
+    env_res := LoadFile(borrow path);
+    if not env_res.is_ok then
+        return Err(env_res.error);
+    end if;
+    return ApplyToEnv(borrow env_res.value, overwrite);
+end LoadAndApply;
+
+end delsafe_dotenv.

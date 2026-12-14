@@ -1,0 +1,419 @@
+/// Safe SQLite3 database driver and prepared-statement bindings for DelSafe.
+module delsafe_sqlite;
+
+interface
+
+const
+    SQLITE_OK = 0;
+    SQLITE_ROW = 100;
+    SQLITE_DONE = 101;
+    SQLITE_INTEGER = 1;
+    SQLITE_FLOAT = 2;
+    SQLITE_TEXT = 3;
+    SQLITE_BLOB = 4;
+    SQLITE_NULL = 5;
+
+type
+    SqliteError = record
+        code: Int32;
+        message: String;
+    end record;
+
+    Database = record
+        handle: Pointer;
+        is_open: Bool;
+    end record;
+
+    Statement = record
+        handle: Pointer;
+        is_valid: Bool;
+    end record;
+
+pub function LibVersion() return String;
+pub function LibVersionNumber() return Int32;
+pub function Open(borrow path: String) return Result<Database, SqliteError>;
+pub function OpenMemory() return Result<Database, SqliteError>;
+pub function Close(mut borrow db: Database) return Result<Bool, SqliteError>;
+pub function Exec(borrow db: Database; borrow sql: String) return Result<Int32, SqliteError>;
+pub function LastInsertRowId(borrow db: Database) return Int64;
+
+pub function Prepare(borrow db: Database; borrow sql: String) return Result<Statement, SqliteError>;
+pub function BindInt(borrow db: Database; borrow stmt: Statement; index: Int32; val: Int64) return Result<Bool, SqliteError>;
+pub function BindFloat(borrow db: Database; borrow stmt: Statement; index: Int32; val: Float64) return Result<Bool, SqliteError>;
+pub function BindText(borrow db: Database; borrow stmt: Statement; index: Int32; borrow val: String) return Result<Bool, SqliteError>;
+pub function BindNull(borrow db: Database; borrow stmt: Statement; index: Int32) return Result<Bool, SqliteError>;
+pub function Step(borrow db: Database; borrow stmt: Statement) return Result<Bool, SqliteError>;
+pub function Reset(borrow db: Database; borrow stmt: Statement) return Result<Bool, SqliteError>;
+pub function Finalize(mut borrow stmt: Statement) return Int32;
+
+pub function ColumnCount(borrow stmt: Statement) return Int32;
+pub function ColumnType(borrow stmt: Statement; col: Int32) return Int32;
+pub function ColumnIsNull(borrow stmt: Statement; col: Int32) return Bool;
+pub function ColumnInt(borrow stmt: Statement; col: Int32) return Int64;
+pub function ColumnFloat(borrow stmt: Statement; col: Int32) return Float64;
+pub function ColumnText(borrow stmt: Statement; col: Int32) return String;
+
+pub function QueryScalarInt(borrow db: Database; borrow sql: String) return Result<Option<Int64>, SqliteError>;
+pub function QueryScalarText(borrow db: Database; borrow sql: String) return Result<Option<String>, SqliteError>;
+
+implementation
+
+extern c "sqlite3" function sqlite3_libversion() return CStr;
+extern c "sqlite3" function sqlite3_libversion_number() return CInt;
+extern c "sqlite3" function sqlite3_open(filename: CStr; mut borrow ppDb: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_close(db: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_exec(db: Pointer; sql: CStr; cb, arg, errmsg: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_errmsg(db: Pointer) return CStr;
+extern c "sqlite3" function sqlite3_changes(db: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_last_insert_rowid(db: Pointer) return Int64;
+extern c "sqlite3" function sqlite3_prepare_v2(db: Pointer; zSql: CStr; nByte: CInt; mut borrow ppStmt: Pointer; pzTail: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_step(stmt: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_finalize(stmt: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_reset(stmt: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_clear_bindings(stmt: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_bind_int64(stmt: Pointer; index: CInt; val: Int64) return CInt;
+extern c "sqlite3" function sqlite3_bind_double(stmt: Pointer; index: CInt; val: Float64) return CInt;
+extern c "sqlite3" function sqlite3_bind_text(stmt: Pointer; index: CInt; val: CStr; nBytes: CInt; dtor: Int64) return CInt;
+extern c "sqlite3" function sqlite3_bind_null(stmt: Pointer; index: CInt) return CInt;
+extern c "sqlite3" function sqlite3_column_count(stmt: Pointer) return CInt;
+extern c "sqlite3" function sqlite3_column_type(stmt: Pointer; iCol: CInt) return CInt;
+extern c "sqlite3" function sqlite3_column_int64(stmt: Pointer; iCol: CInt) return Int64;
+extern c "sqlite3" function sqlite3_column_double(stmt: Pointer; iCol: CInt) return Float64;
+extern c "sqlite3" function sqlite3_column_text(stmt: Pointer; iCol: CInt) return CStr;
+
+function MakeError(code: Int32; db_handle: Pointer) return SqliteError is
+var
+    msg: String;
+begin
+    if db_handle <> nil then
+        msg := CStrToString(sqlite3_errmsg(db_handle));
+        if msg = "" then
+            msg := "SQLite error code " + IntToStr(code);
+        end if;
+    else
+        msg := "Database is not open (code " + IntToStr(code) + ")";
+    end if;
+    return SqliteError(code: code, message: msg);
+end MakeError;
+
+function ClosedDbError() return SqliteError is
+begin
+    return SqliteError(code: -1, message: "Database is closed");
+end ClosedDbError;
+
+function InvalidStmtError() return SqliteError is
+begin
+    return SqliteError(code: -2, message: "Statement is finalized or invalid");
+end InvalidStmtError;
+
+pub function LibVersion() return String is
+begin
+    return CStrToString(sqlite3_libversion());
+end LibVersion;
+
+pub function LibVersionNumber() return Int32 is
+begin
+    return Int32(sqlite3_libversion_number());
+end LibVersionNumber;
+
+pub function Open(borrow path: String) return Result<Database, SqliteError> is
+var
+    db_ptr: Pointer;
+    rc: Int32;
+    err: SqliteError;
+begin
+    db_ptr := nil;
+    rc := Int32(sqlite3_open(StringAsCStr(borrow path), mut borrow db_ptr));
+    if rc <> SQLITE_OK then
+        err := MakeError(rc, db_ptr);
+        if db_ptr <> nil then
+            sqlite3_close(db_ptr);
+        end if;
+        return Err(err);
+    end if;
+    return Ok(Database(handle: db_ptr, is_open: true));
+end Open;
+
+pub function OpenMemory() return Result<Database, SqliteError> is
+begin
+    return Open(borrow ":memory:");
+end OpenMemory;
+
+pub function Close(mut borrow db: Database) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return Ok(true);
+    end if;
+    rc := Int32(sqlite3_close(db.handle));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    db.handle := nil;
+    db.is_open := false;
+    return Ok(true);
+end Close;
+
+pub function Exec(borrow db: Database; borrow sql: String) return Result<Int32, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return Err(ClosedDbError());
+    end if;
+    rc := Int32(sqlite3_exec(db.handle, StringAsCStr(borrow sql), nil, nil, nil));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(Int32(sqlite3_changes(db.handle)));
+end Exec;
+
+pub function LastInsertRowId(borrow db: Database) return Int64 is
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return 0;
+    end if;
+    return sqlite3_last_insert_rowid(db.handle);
+end LastInsertRowId;
+
+pub function Prepare(borrow db: Database; borrow sql: String) return Result<Statement, SqliteError> is
+var
+    stmt_ptr: Pointer;
+    rc: Int32;
+begin
+    if (not db.is_open) or (db.handle = nil) then
+        return Err(ClosedDbError());
+    end if;
+    stmt_ptr := nil;
+    rc := Int32(sqlite3_prepare_v2(db.handle, StringAsCStr(borrow sql), -1 as CInt, mut borrow stmt_ptr, nil));
+    if rc <> SQLITE_OK then
+        if stmt_ptr <> nil then
+            sqlite3_finalize(stmt_ptr);
+        end if;
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(Statement(handle: stmt_ptr, is_valid: true));
+end Prepare;
+
+pub function BindInt(borrow db: Database; borrow stmt: Statement; index: Int32; val: Int64) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    rc := Int32(sqlite3_bind_int64(stmt.handle, index as CInt, val));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(true);
+end BindInt;
+
+pub function BindFloat(borrow db: Database; borrow stmt: Statement; index: Int32; val: Float64) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    rc := Int32(sqlite3_bind_double(stmt.handle, index as CInt, val));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(true);
+end BindFloat;
+
+pub function BindText(borrow db: Database; borrow stmt: Statement; index: Int32; borrow val: String) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+    byte_len: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    byte_len := Int32(Length(borrow val));
+    // Pass -1 (SQLITE_TRANSIENT) so SQLite copies the string bytes immediately.
+    rc := Int32(sqlite3_bind_text(stmt.handle, index as CInt, StringAsCStr(borrow val), byte_len as CInt, -1 as Int64));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(true);
+end BindText;
+
+pub function BindNull(borrow db: Database; borrow stmt: Statement; index: Int32) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    rc := Int32(sqlite3_bind_null(stmt.handle, index as CInt));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(true);
+end BindNull;
+
+pub function Step(borrow db: Database; borrow stmt: Statement) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    rc := Int32(sqlite3_step(stmt.handle));
+    if rc = SQLITE_ROW then
+        return Ok(true);
+    end if;
+    if rc = SQLITE_DONE then
+        return Ok(false);
+    end if;
+    return Err(MakeError(rc, db.handle));
+end Step;
+
+pub function Reset(borrow db: Database; borrow stmt: Statement) return Result<Bool, SqliteError> is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return Err(InvalidStmtError());
+    end if;
+    sqlite3_clear_bindings(stmt.handle);
+    rc := Int32(sqlite3_reset(stmt.handle));
+    if rc <> SQLITE_OK then
+        return Err(MakeError(rc, db.handle));
+    end if;
+    return Ok(true);
+end Reset;
+
+pub function Finalize(mut borrow stmt: Statement) return Int32 is
+var
+    rc: Int32;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return SQLITE_OK;
+    end if;
+    rc := Int32(sqlite3_finalize(stmt.handle));
+    stmt.handle := nil;
+    stmt.is_valid := false;
+    return rc;
+end Finalize;
+
+pub function ColumnCount(borrow stmt: Statement) return Int32 is
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return 0;
+    end if;
+    return Int32(sqlite3_column_count(stmt.handle));
+end ColumnCount;
+
+pub function ColumnType(borrow stmt: Statement; col: Int32) return Int32 is
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return SQLITE_NULL;
+    end if;
+    return Int32(sqlite3_column_type(stmt.handle, col as CInt));
+end ColumnType;
+
+pub function ColumnIsNull(borrow stmt: Statement; col: Int32) return Bool is
+begin
+    return ColumnType(borrow stmt, col) = SQLITE_NULL;
+end ColumnIsNull;
+
+pub function ColumnInt(borrow stmt: Statement; col: Int32) return Int64 is
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return 0;
+    end if;
+    return sqlite3_column_int64(stmt.handle, col as CInt);
+end ColumnInt;
+
+pub function ColumnFloat(borrow stmt: Statement; col: Int32) return Float64 is
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return 0.0;
+    end if;
+    return sqlite3_column_double(stmt.handle, col as CInt);
+end ColumnFloat;
+
+pub function ColumnText(borrow stmt: Statement; col: Int32) return String is
+var
+    raw: CStr;
+begin
+    if (not stmt.is_valid) or (stmt.handle = nil) then
+        return "";
+    end if;
+    raw := sqlite3_column_text(stmt.handle, col as CInt);
+    return CStrToString(raw);
+end ColumnText;
+
+pub function QueryScalarInt(borrow db: Database; borrow sql: String) return Result<Option<Int64>, SqliteError> is
+var
+    stmt_res: Result<Statement, SqliteError>;
+    stmt: Statement;
+    step_res: Result<Bool, SqliteError>;
+    val: Int64;
+    is_null: Bool;
+    empty_opt: Option<Int64>;
+begin
+    stmt_res := Prepare(borrow db, borrow sql);
+    if not stmt_res.is_ok then
+        return Err(stmt_res.error);
+    end if;
+    stmt := stmt_res.value;
+    step_res := Step(borrow db, borrow stmt);
+    if not step_res.is_ok then
+        Finalize(mut borrow stmt);
+        return Err(step_res.error);
+    end if;
+    if not step_res.value then
+        Finalize(mut borrow stmt);
+        empty_opt := None;
+        return Ok(empty_opt);
+    end if;
+    is_null := ColumnIsNull(borrow stmt, 0);
+    val := ColumnInt(borrow stmt, 0);
+    Finalize(mut borrow stmt);
+    if is_null then
+        empty_opt := None;
+        return Ok(empty_opt);
+    end if;
+    return Ok(Some(val));
+end QueryScalarInt;
+
+pub function QueryScalarText(borrow db: Database; borrow sql: String) return Result<Option<String>, SqliteError> is
+var
+    stmt_res: Result<Statement, SqliteError>;
+    stmt: Statement;
+    step_res: Result<Bool, SqliteError>;
+    val: String;
+    is_null: Bool;
+    empty_opt: Option<String>;
+begin
+    stmt_res := Prepare(borrow db, borrow sql);
+    if not stmt_res.is_ok then
+        return Err(stmt_res.error);
+    end if;
+    stmt := stmt_res.value;
+    step_res := Step(borrow db, borrow stmt);
+    if not step_res.is_ok then
+        Finalize(mut borrow stmt);
+        return Err(step_res.error);
+    end if;
+    if not step_res.value then
+        Finalize(mut borrow stmt);
+        empty_opt := None;
+        return Ok(empty_opt);
+    end if;
+    is_null := ColumnIsNull(borrow stmt, 0);
+    val := ColumnText(borrow stmt, 0);
+    Finalize(mut borrow stmt);
+    if is_null then
+        empty_opt := None;
+        return Ok(empty_opt);
+    end if;
+    return Ok(Some(val));
+end QueryScalarText;
+
+end delsafe_sqlite.

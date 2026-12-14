@@ -1,0 +1,116 @@
+module delsafe_sqlite_test;
+
+import delsafe_sqlite;
+
+program Main;
+var
+    ver: String;
+    ver_num: Int32;
+    db_res: Result<Database, SqliteError>;
+    db: Database;
+    exec_res: Result<Int32, SqliteError>;
+    ins_res: Result<Statement, SqliteError>;
+    ins: Statement;
+    q_res: Result<Statement, SqliteError>;
+    q: Statement;
+    step_res: Result<Bool, SqliteError>;
+    cnt_res: Result<Option<Int64>, SqliteError>;
+    txt_res: Result<Option<String>, SqliteError>;
+    none_res: Result<Option<String>, SqliteError>;
+    bad_res: Result<Int32, SqliteError>;
+    close_res: Result<Bool, SqliteError>;
+    b_res: Result<Bool, SqliteError>;
+    row_id: Int64;
+    score: Float64;
+begin
+    ver := LibVersion();
+    ver_num := LibVersionNumber();
+    Assert(StartsWith(borrow ver, borrow "3."), "Expected SQLite 3.x version");
+    Assert(ver_num >= 3000000, "Expected sqlite3_libversion_number >= 3000000");
+
+    db_res := OpenMemory();
+    Assert(db_res.is_ok, "OpenMemory failed");
+    db := db_res.value;
+    Assert(db.is_open, "Expected db.is_open = true");
+
+    exec_res := Exec(borrow db, borrow "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL, note TEXT);");
+    Assert(exec_res.is_ok, "CREATE TABLE failed");
+
+    ins_res := Prepare(borrow db, borrow "INSERT INTO users (id, name, score, note) VALUES (?1, ?2, ?3, ?4);");
+    Assert(ins_res.is_ok, "Prepare INSERT failed");
+    ins := ins_res.value;
+
+    // Row 1 (with NULL note)
+    b_res := BindInt(borrow db, borrow ins, 1, 101 as Int64);
+    Assert(b_res.is_ok, "BindInt failed");
+    b_res := BindText(borrow db, borrow ins, 2, borrow "Ada Lovelace");
+    Assert(b_res.is_ok, "BindText failed");
+    b_res := BindFloat(borrow db, borrow ins, 3, 98.5);
+    Assert(b_res.is_ok, "BindFloat failed");
+    b_res := BindNull(borrow db, borrow ins, 4);
+    Assert(b_res.is_ok, "BindNull failed");
+    step_res := Step(borrow db, borrow ins);
+    Assert(step_res.is_ok and (not step_res.value), "Expected INSERT step DONE");
+    row_id := LastInsertRowId(borrow db);
+    Assert(row_id = 101, "Expected LastInsertRowId = 101");
+
+    // Reset & insert Row 2
+    b_res := Reset(borrow db, borrow ins);
+    Assert(b_res.is_ok, "Reset failed");
+    b_res := BindInt(borrow db, borrow ins, 1, 102 as Int64);
+    Assert(b_res.is_ok, "BindInt row 2 failed");
+    b_res := BindText(borrow db, borrow ins, 2, borrow "Niklaus Wirth");
+    Assert(b_res.is_ok, "BindText row 2 failed");
+    b_res := BindFloat(borrow db, borrow ins, 3, 99.25);
+    Assert(b_res.is_ok, "BindFloat row 2 failed");
+    b_res := BindText(borrow db, borrow ins, 4, borrow "Pascal creator");
+    Assert(b_res.is_ok, "BindText note row 2 failed");
+    step_res := Step(borrow db, borrow ins);
+    Assert(step_res.is_ok and (not step_res.value), "Expected INSERT 2 step DONE");
+    Assert(Finalize(mut borrow ins) = SQLITE_OK, "Finalize insert failed");
+
+    // Query prepared statement
+    q_res := Prepare(borrow db, borrow "SELECT id, name, score, note FROM users ORDER BY id ASC;");
+    Assert(q_res.is_ok, "Prepare SELECT failed");
+    q := q_res.value;
+    Assert(ColumnCount(borrow q) = 4, "Expected 4 columns");
+
+    step_res := Step(borrow db, borrow q);
+    Assert(step_res.is_ok and step_res.value, "Expected row 1");
+    Assert(ColumnInt(borrow q, 0) = 101, "Row 1 id mismatch");
+    Assert(ColumnText(borrow q, 1) = "Ada Lovelace", "Row 1 name mismatch");
+    score := ColumnFloat(borrow q, 2);
+    Assert((score > 98.4) and (score < 98.6), "Row 1 score mismatch");
+    Assert(ColumnIsNull(borrow q, 3), "Row 1 note must be NULL");
+
+    step_res := Step(borrow db, borrow q);
+    Assert(step_res.is_ok and step_res.value, "Expected row 2");
+    Assert(ColumnInt(borrow q, 0) = 102, "Row 2 id mismatch");
+    Assert(ColumnText(borrow q, 1) = "Niklaus Wirth", "Row 2 name mismatch");
+    Assert(not ColumnIsNull(borrow q, 3), "Row 2 note must not be NULL");
+    Assert(ColumnText(borrow q, 3) = "Pascal creator", "Row 2 note mismatch");
+
+    step_res := Step(borrow db, borrow q);
+    Assert(step_res.is_ok and (not step_res.value), "Expected no third row");
+    Assert(Finalize(mut borrow q) = SQLITE_OK, "Finalize select failed");
+
+    // Scalar helpers (Some and None)
+    cnt_res := QueryScalarInt(borrow db, borrow "SELECT COUNT(*) FROM users;");
+    Assert(cnt_res.is_ok and cnt_res.value.is_some and (cnt_res.value.value = 2), "Expected COUNT(*) = 2");
+
+    txt_res := QueryScalarText(borrow db, borrow "SELECT name FROM users WHERE id = 102;");
+    Assert(txt_res.is_ok and txt_res.value.is_some and (txt_res.value.value = "Niklaus Wirth"), "Scalar text mismatch");
+
+    none_res := QueryScalarText(borrow db, borrow "SELECT name FROM users WHERE id = 999;");
+    Assert(none_res.is_ok and (not none_res.value.is_some), "Expected None for empty result");
+
+    // Invalid SQL returns Err with message
+    bad_res := Exec(borrow db, borrow "SELECT * FROM does_not_exist;");
+    Assert(not bad_res.is_ok, "Expected error for missing table");
+    Assert(Length(borrow bad_res.error.message) > 0, "Expected non-empty SQLite error message");
+
+    close_res := Close(mut borrow db);
+    Assert(close_res.is_ok and (not db.is_open), "Close failed");
+
+    PrintLn("[PASS] delsafe-sqlite tests passed (SQLite %s)!", ver);
+end delsafe_sqlite_test.

@@ -1,0 +1,40 @@
+{
+  "name" : "delsafe-sqlite",
+  "version" : "0.1.0",
+  "description" : "Safe SQLite3 database driver and prepared-statement bindings for DelSafe",
+  "type" : "lib",
+  "author" : "Affonso Elias",
+  "license" : "MIT",
+  "repository" : "https://github.com/affonsoelias/delsafe-ecosystem.git",
+  "backend" : "pascal",
+  "entry" : "src/delsafe_sqlite.dels",
+  "paths" : {
+    "delsafe" : [
+      "src"
+    ],
+    "c_includes" : [
+    ],
+    "c_sources" : [
+    ],
+    "pascal_units" : [
+    ],
+    "lib_dirs" : [
+    ],
+    "libs" : [
+    ],
+    "shared_libs" : [
+    ]
+  },
+  "system_libs" : [
+    "sqlite3"
+  ],
+  "pascal_packages" : [
+  ],
+  "outputs" : {
+    "bin_dir" : "bin",
+    "pascal_src_dir" : "build/pascal",
+    "pascal_unit_dir" : "build/units",
+    "c_src_dir" : "build/c",
+    "as_unit" : true
+  }
+}

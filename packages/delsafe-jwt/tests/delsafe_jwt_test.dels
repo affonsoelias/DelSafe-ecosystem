@@ -1,0 +1,107 @@
+module delsafe_jwt_test;
+
+import delsafe_jwt;
+import Bytes;
+import DateTime;
+
+program Main;
+var
+    secret: String;
+    claims: JwtClaims;
+    token, bad_sig, none_alg_hdr, none_token: String;
+    hdr_bytes: array of UInt8;
+    opts: JwtVerifyOptions;
+    res: Result<JwtClaims, JwtError>;
+    unverified: Result<JwtClaims, JwtError>;
+    decoded: JwtClaims;
+    now_ts, future_exp: Int64;
+begin
+    secret := "delsafe-super-secret-key-256";
+    now_ts := UnixSecondsNow();
+
+    // 1. Round-trip signing & verification with claims and post-2038 Int64 expiry
+    claims := NewClaims(borrow "user-42");
+    claims := WithIssuer(borrow claims, borrow "delsafe-auth");
+    claims := WithAudience(borrow claims, borrow "api.safira");
+    claims := WithRole(borrow claims, borrow "admin");
+    claims := WithNotBefore(borrow claims, now_ts - 10);
+    future_exp := 2500000000 as Int64; // year 2049 (> 32-bit signed max)
+    claims := WithExpiry(borrow claims, future_exp);
+
+    token := SignHS256(borrow claims, borrow secret);
+    Assert(Length(borrow token) > 20, "Token must not be empty");
+
+    opts := DefaultVerifyOptions();
+    opts.expected_iss := "delsafe-auth";
+    opts.expected_aud := "api.safira";
+    opts.now_unix := now_ts;
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert(res.is_ok, "Expected valid HS256 JWT verification");
+    decoded := res.value;
+    Assert(decoded.sub = "user-42", "sub mismatch");
+    Assert(decoded.iss = "delsafe-auth", "iss mismatch");
+    Assert(decoded.aud = "api.safira", "aud mismatch");
+    Assert(decoded.role = "admin", "role mismatch");
+    Assert(decoded.has_exp and (decoded.exp = future_exp), "64-bit exp timestamp mismatch");
+
+    // 2. VerifyHS256Now convenience wrapper
+    res := VerifyHS256Now(borrow token, borrow secret);
+    Assert(res.is_ok, "VerifyHS256Now should pass for year 2049 token");
+
+    // 3. DecodePayloadUnverified
+    unverified := DecodePayloadUnverified(borrow token);
+    Assert(unverified.is_ok and (unverified.value.sub = "user-42"), "DecodePayloadUnverified mismatch");
+
+    // 4. Tampered signature -> InvalidSignature
+    bad_sig := token + "tamper";
+    res := VerifyHS256(borrow bad_sig, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "InvalidSignature"), "Expected InvalidSignature");
+
+    // 5. Malformed token -> InvalidFormat
+    res := VerifyHS256(borrow "only.two", borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "InvalidFormat"), "Expected InvalidFormat");
+
+    // 6. Reject alg=none header even if caller tries to spoof header
+    hdr_bytes := Bytes.FromStr("{\"alg\":\"none\",\"typ\":\"JWT\"}");
+    none_alg_hdr := Bytes.Base64UrlEncode(borrow hdr_bytes);
+    none_token := none_alg_hdr + ".eyJzdWIiOiJ1MSJ9.sig";
+    res := VerifyHS256(borrow none_token, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "InvalidHeader"), "Expected InvalidHeader for alg=none");
+
+    // 7. Expired token + leeway behavior
+    claims := WithTtlSeconds(borrow NewClaims(borrow "u2"), 1000 as Int64, 60 as Int64);
+    token := SignHS256(borrow claims, borrow secret);
+    opts := DefaultVerifyOptions();
+    opts.now_unix := 1070 as Int64;
+    opts.leeway_seconds := 0;
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "TokenExpired"), "Expected TokenExpired");
+
+    opts.leeway_seconds := 15;
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert(res.is_ok, "Expected leeway to accept expired token within 15s");
+
+    // 8. Not before (nbf) future check
+    claims := WithNotBefore(borrow NewClaims(borrow "u3"), 2000 as Int64);
+    token := SignHS256(borrow claims, borrow secret);
+    opts := DefaultVerifyOptions();
+    opts.now_unix := 1900 as Int64;
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "TokenNotYetValid"), "Expected TokenNotYetValid");
+
+    // 9. Issuer & Audience mismatches
+    claims := WithAudience(borrow WithIssuer(borrow NewClaims(borrow "u4"), borrow "iss-a"), borrow "aud-a");
+    token := SignHS256(borrow claims, borrow secret);
+    opts := DefaultVerifyOptions();
+    opts.check_time := false;
+    opts.expected_iss := "iss-b";
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "IssuerMismatch"), "Expected IssuerMismatch");
+
+    opts.expected_iss := "iss-a";
+    opts.expected_aud := "aud-b";
+    res := VerifyHS256(borrow token, borrow secret, borrow opts);
+    Assert((not res.is_ok) and (JwtErrorName(res.error) = "AudienceMismatch"), "Expected AudienceMismatch");
+
+    PrintLn("[PASS] delsafe-jwt tests passed!");
+end delsafe_jwt_test.

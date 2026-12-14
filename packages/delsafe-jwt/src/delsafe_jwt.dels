@@ -1,0 +1,505 @@
+/// RFC 7519 JSON Web Token (HS256) claims builder, signer, and verifier for DelSafe.
+module delsafe_jwt;
+
+import Crypto;
+import Bytes;
+import JSON;
+import DateTime;
+import Strings;
+
+interface
+
+type
+    JwtError = enum
+        InvalidFormat,
+        InvalidHeader,
+        InvalidSignature,
+        InvalidPayload,
+        TokenExpired,
+        TokenNotYetValid,
+        IssuerMismatch,
+        AudienceMismatch
+    end enum;
+
+    JwtClaims = record
+        sub: String;
+        iss: String;
+        aud: String;
+        role: String;
+        iat: Int64;
+        nbf: Int64;
+        exp: Int64;
+        has_iat: Bool;
+        has_nbf: Bool;
+        has_exp: Bool;
+    end record;
+
+    JwtVerifyOptions = record
+        expected_iss: String;
+        expected_aud: String;
+        now_unix: Int64;
+        leeway_seconds: Int64;
+        check_time: Bool;
+    end record;
+
+pub function NewClaims(borrow sub: String) return JwtClaims;
+pub function WithIssuer(borrow c: JwtClaims; borrow iss: String) return JwtClaims;
+pub function WithAudience(borrow c: JwtClaims; borrow aud: String) return JwtClaims;
+pub function WithRole(borrow c: JwtClaims; borrow role: String) return JwtClaims;
+pub function WithIssuedAt(borrow c: JwtClaims; iat: Int64) return JwtClaims;
+pub function WithNotBefore(borrow c: JwtClaims; nbf: Int64) return JwtClaims;
+pub function WithExpiry(borrow c: JwtClaims; exp: Int64) return JwtClaims;
+pub function WithTtlSeconds(borrow c: JwtClaims; now_unix, ttl_seconds: Int64) return JwtClaims;
+pub function DefaultVerifyOptions() return JwtVerifyOptions;
+
+pub function ClaimsToJson(borrow c: JwtClaims) return String;
+pub function ParseClaimsJson(borrow json_str: String) return Result<JwtClaims, JwtError>;
+pub function SignHS256(borrow c: JwtClaims; borrow secret: String) return String;
+pub function VerifyHS256(borrow token, secret: String; borrow opts: JwtVerifyOptions) return Result<JwtClaims, JwtError>;
+pub function VerifyHS256Now(borrow token, secret: String) return Result<JwtClaims, JwtError>;
+pub function DecodePayloadUnverified(borrow token: String) return Result<JwtClaims, JwtError>;
+pub function JwtErrorName(err: JwtError) return String;
+
+implementation
+
+pub function JwtErrorName(err: JwtError) return String is
+begin
+    match err do
+        JwtError.InvalidFormat => return "InvalidFormat";
+        JwtError.InvalidHeader => return "InvalidHeader";
+        JwtError.InvalidSignature => return "InvalidSignature";
+        JwtError.InvalidPayload => return "InvalidPayload";
+        JwtError.TokenExpired => return "TokenExpired";
+        JwtError.TokenNotYetValid => return "TokenNotYetValid";
+        JwtError.IssuerMismatch => return "IssuerMismatch";
+        JwtError.AudienceMismatch => return "AudienceMismatch";
+    end match;
+    return "Unknown";
+end JwtErrorName;
+
+pub function NewClaims(borrow sub: String) return JwtClaims is
+begin
+    return JwtClaims(
+        sub: sub,
+        iss: "",
+        aud: "",
+        role: "",
+        iat: 0,
+        nbf: 0,
+        exp: 0,
+        has_iat: false,
+        has_nbf: false,
+        has_exp: false
+    );
+end NewClaims;
+
+pub function WithIssuer(borrow c: JwtClaims; borrow iss: String) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.iss := iss;
+    return out_c;
+end WithIssuer;
+
+pub function WithAudience(borrow c: JwtClaims; borrow aud: String) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.aud := aud;
+    return out_c;
+end WithAudience;
+
+pub function WithRole(borrow c: JwtClaims; borrow role: String) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.role := role;
+    return out_c;
+end WithRole;
+
+pub function WithIssuedAt(borrow c: JwtClaims; iat: Int64) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.iat := iat;
+    out_c.has_iat := true;
+    return out_c;
+end WithIssuedAt;
+
+pub function WithNotBefore(borrow c: JwtClaims; nbf: Int64) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.nbf := nbf;
+    out_c.has_nbf := true;
+    return out_c;
+end WithNotBefore;
+
+pub function WithExpiry(borrow c: JwtClaims; exp: Int64) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.exp := exp;
+    out_c.has_exp := true;
+    return out_c;
+end WithExpiry;
+
+pub function WithTtlSeconds(borrow c: JwtClaims; now_unix, ttl_seconds: Int64) return JwtClaims is
+var
+    out_c: JwtClaims;
+begin
+    out_c := c;
+    out_c.iat := now_unix;
+    out_c.has_iat := true;
+    out_c.exp := now_unix + ttl_seconds;
+    out_c.has_exp := true;
+    return out_c;
+end WithTtlSeconds;
+
+pub function DefaultVerifyOptions() return JwtVerifyOptions is
+begin
+    return JwtVerifyOptions(
+        expected_iss: "",
+        expected_aud: "",
+        now_unix: UnixSecondsNow(),
+        leeway_seconds: 0,
+        check_time: true
+    );
+end DefaultVerifyOptions;
+
+pub function ClaimsToJson(borrow c: JwtClaims) return String is
+var
+    jb: JsonBuilder;
+begin
+    jb := NewJsonBuilder();
+    if c.sub <> "" then
+        AddString(mut borrow jb, borrow "sub", borrow c.sub);
+    end if;
+    if c.iss <> "" then
+        AddString(mut borrow jb, borrow "iss", borrow c.iss);
+    end if;
+    if c.aud <> "" then
+        AddString(mut borrow jb, borrow "aud", borrow c.aud);
+    end if;
+    if c.role <> "" then
+        AddString(mut borrow jb, borrow "role", borrow c.role);
+    end if;
+    if c.has_iat then
+        AddRaw(mut borrow jb, borrow "iat", IntToStr(c.iat));
+    end if;
+    if c.has_nbf then
+        AddRaw(mut borrow jb, borrow "nbf", IntToStr(c.nbf));
+    end if;
+    if c.has_exp then
+        AddRaw(mut borrow jb, borrow "exp", IntToStr(c.exp));
+    end if;
+    return Build(borrow jb);
+end ClaimsToJson;
+
+function IsJsonWs(borrow ch: String) return Bool is
+begin
+    return (ch = " ") or (ch = "\t") or (ch = "\n") or (ch = "\r");
+end IsJsonWs;
+
+function DigitVal(borrow ch: String) return Int64 is
+begin
+    if ch = "0" then return 0; end if;
+    if ch = "1" then return 1; end if;
+    if ch = "2" then return 2; end if;
+    if ch = "3" then return 3; end if;
+    if ch = "4" then return 4; end if;
+    if ch = "5" then return 5; end if;
+    if ch = "6" then return 6; end if;
+    if ch = "7" then return 7; end if;
+    if ch = "8" then return 8; end if;
+    if ch = "9" then return 9; end if;
+    return -1;
+end DigitVal;
+
+// Extract a top-level integer field into Int64 losslessly (supports post-2038 UNIX timestamps).
+// Returns: 1 = found and parsed into out_val, 0 = key not present, -1 = key present but not an integer.
+function TryExtractTopLevelInt64(borrow json_str, target_key: String; mut borrow out_val: Int64) return Int32 is
+var
+    n, pos, key_len: UInt32;
+    depth: Int32;
+    ch, key_buf: String;
+    neg, any_digit: Bool;
+    acc, d: Int64;
+begin
+    out_val := 0;
+    n := Length(borrow json_str);
+    pos := 0;
+    while (pos < n) and IsJsonWs(CharAt(borrow json_str, pos)) do
+        pos := pos + 1;
+    end while;
+    if (pos >= n) or (CharAt(borrow json_str, pos) <> "{") then
+        return -1;
+    end if;
+
+    depth := 0;
+    while pos < n do
+        ch := CharAt(borrow json_str, pos);
+        if ch = "\"" then
+            // Read quoted string literal
+            pos := pos + 1;
+            key_buf := "";
+            while pos < n do
+                ch := CharAt(borrow json_str, pos);
+                if ch = "\\" then
+                    pos := pos + 1;
+                    if pos < n then
+                        key_buf := key_buf + CharAt(borrow json_str, pos);
+                        pos := pos + 1;
+                    end if;
+                else
+                    if ch = "\"" then
+                        pos := pos + 1;
+                        break;
+                    end if;
+                    key_buf := key_buf + ch;
+                    pos := pos + 1;
+                end if;
+            end while;
+
+            if depth = 1 then
+                // Check if ':' immediately follows optional whitespace -> this string is a top-level key
+                while (pos < n) and IsJsonWs(CharAt(borrow json_str, pos)) do
+                    pos := pos + 1;
+                end while;
+                if (pos < n) and (CharAt(borrow json_str, pos) = ":") then
+                    pos := pos + 1;
+                    while (pos < n) and IsJsonWs(CharAt(borrow json_str, pos)) do
+                        pos := pos + 1;
+                    end while;
+                    if key_buf = target_key then
+                        neg := false;
+                        if (pos < n) and (CharAt(borrow json_str, pos) = "-") then
+                            neg := true;
+                            pos := pos + 1;
+                        end if;
+                        acc := 0;
+                        any_digit := false;
+                        while pos < n do
+                            ch := CharAt(borrow json_str, pos);
+                            d := DigitVal(borrow ch);
+                            if d < 0 then
+                                break;
+                            end if;
+                            any_digit := true;
+                            acc := (acc * 10) + d;
+                            pos := pos + 1;
+                        end while;
+                        if not any_digit then
+                            return -1;
+                        end if;
+                        if (pos < n) then
+                            ch := CharAt(borrow json_str, pos);
+                            if (ch = ".") or (ch = "e") or (ch = "E") then
+                                return -1;
+                            end if;
+                        end if;
+                        if neg then
+                            out_val := -acc;
+                        else
+                            out_val := acc;
+                        end if;
+                        return 1;
+                    end if;
+                end if;
+            end if;
+        else
+            if (ch = "{") or (ch = "[") then
+                depth := depth + 1;
+            else
+                if (ch = "}") or (ch = "]") then
+                    depth := depth - 1;
+                end if;
+            end if;
+            pos := pos + 1;
+        end if;
+    end while;
+
+    key_len := Length(borrow target_key);
+    if key_len = 0 then
+        return 0;
+    end if;
+    return 0;
+end TryExtractTopLevelInt64;
+
+pub function ParseClaimsJson(borrow json_str: String) return Result<JwtClaims, JwtError> is
+var
+    trimmed: String;
+    c: JwtClaims;
+    opt_s: Option<String>;
+    iv: Int64;
+    st: Int32;
+begin
+    trimmed := Trim(borrow json_str);
+    if (Length(borrow trimmed) < 2) or (CharAt(borrow trimmed, 0) <> "{") then
+        return Err(JwtError.InvalidPayload);
+    end if;
+    if not Validate(borrow trimmed) then
+        return Err(JwtError.InvalidPayload);
+    end if;
+
+    c := NewClaims(borrow "");
+
+    opt_s := GetString(borrow trimmed, borrow "sub");
+    if opt_s.is_some then
+        c.sub := opt_s.value;
+    end if;
+    opt_s := GetString(borrow trimmed, borrow "iss");
+    if opt_s.is_some then
+        c.iss := opt_s.value;
+    end if;
+    opt_s := GetString(borrow trimmed, borrow "aud");
+    if opt_s.is_some then
+        c.aud := opt_s.value;
+    end if;
+    opt_s := GetString(borrow trimmed, borrow "role");
+    if opt_s.is_some then
+        c.role := opt_s.value;
+    end if;
+
+    iv := 0;
+    st := TryExtractTopLevelInt64(borrow trimmed, borrow "iat", mut borrow iv);
+    if st < 0 then return Err(JwtError.InvalidPayload); end if;
+    if st > 0 then c.iat := iv; c.has_iat := true; end if;
+
+    st := TryExtractTopLevelInt64(borrow trimmed, borrow "nbf", mut borrow iv);
+    if st < 0 then return Err(JwtError.InvalidPayload); end if;
+    if st > 0 then c.nbf := iv; c.has_nbf := true; end if;
+
+    st := TryExtractTopLevelInt64(borrow trimmed, borrow "exp", mut borrow iv);
+    if st < 0 then return Err(JwtError.InvalidPayload); end if;
+    if st > 0 then c.exp := iv; c.has_exp := true; end if;
+
+    return Ok(c);
+end ParseClaimsJson;
+
+pub function SignHS256(borrow c: JwtClaims; borrow secret: String) return String is
+var
+    payload_json: String;
+begin
+    payload_json := ClaimsToJson(borrow c);
+    return JwtSignHS256(borrow payload_json, borrow secret);
+end SignHS256;
+
+pub function DecodePayloadUnverified(borrow token: String) return Result<JwtClaims, JwtError> is
+var
+    parts: array of String;
+    pay_res: Result<array of UInt8, String>;
+    pay_bytes: array of UInt8;
+begin
+    parts := Split(borrow token, ".");
+    if Int32(Length(borrow parts)) <> 3 then
+        return Err(JwtError.InvalidFormat);
+    end if;
+    if (parts[0] = "") or (parts[1] = "") or (parts[2] = "") then
+        return Err(JwtError.InvalidFormat);
+    end if;
+    pay_res := Base64UrlDecode(borrow parts[1]);
+    if not pay_res.is_ok then
+        return Err(JwtError.InvalidPayload);
+    end if;
+    pay_bytes := pay_res.value;
+    return ParseClaimsJson(ToStr(borrow pay_bytes));
+end DecodePayloadUnverified;
+
+pub function VerifyHS256(borrow token, secret: String; borrow opts: JwtVerifyOptions) return Result<JwtClaims, JwtError> is
+var
+    parts: array of String;
+    hdr_res, sig_res, pay_res: Result<array of UInt8, String>;
+    hdr_bytes, sig_bytes, pay_bytes, sig_input, key_bytes, expected_sig: array of UInt8;
+    hdr_json, signing_str, pay_json: String;
+    alg_opt: Option<String>;
+    claims_res: Result<JwtClaims, JwtError>;
+    claims: JwtClaims;
+    leeway: Int64;
+begin
+    parts := Split(borrow token, ".");
+    if Int32(Length(borrow parts)) <> 3 then
+        return Err(JwtError.InvalidFormat);
+    end if;
+    if (parts[0] = "") or (parts[1] = "") or (parts[2] = "") then
+        return Err(JwtError.InvalidFormat);
+    end if;
+
+    hdr_res := Base64UrlDecode(borrow parts[0]);
+    if not hdr_res.is_ok then
+        return Err(JwtError.InvalidHeader);
+    end if;
+    hdr_bytes := hdr_res.value;
+    hdr_json := ToStr(borrow hdr_bytes);
+    if not Validate(borrow hdr_json) then
+        return Err(JwtError.InvalidHeader);
+    end if;
+    alg_opt := GetString(borrow hdr_json, borrow "alg");
+    if (not alg_opt.is_some) or (alg_opt.value <> "HS256") then
+        return Err(JwtError.InvalidHeader);
+    end if;
+
+    sig_res := Base64UrlDecode(borrow parts[2]);
+    if not sig_res.is_ok then
+        return Err(JwtError.InvalidSignature);
+    end if;
+    sig_bytes := sig_res.value;
+
+    signing_str := parts[0] + "." + parts[1];
+    sig_input := FromStr(borrow signing_str);
+    key_bytes := FromStr(borrow secret);
+    expected_sig := HmacSha256(borrow key_bytes, borrow sig_input);
+    if not ConstantTimeEqual(borrow sig_bytes, borrow expected_sig) then
+        return Err(JwtError.InvalidSignature);
+    end if;
+
+    pay_res := Base64UrlDecode(borrow parts[1]);
+    if not pay_res.is_ok then
+        return Err(JwtError.InvalidPayload);
+    end if;
+    pay_bytes := pay_res.value;
+    pay_json := ToStr(borrow pay_bytes);
+    claims_res := ParseClaimsJson(borrow pay_json);
+    if not claims_res.is_ok then
+        return Err(claims_res.error);
+    end if;
+    claims := claims_res.value;
+
+    if (opts.expected_iss <> "") and (claims.iss <> opts.expected_iss) then
+        return Err(JwtError.IssuerMismatch);
+    end if;
+    if (opts.expected_aud <> "") and (claims.aud <> opts.expected_aud) then
+        return Err(JwtError.AudienceMismatch);
+    end if;
+
+    if opts.check_time then
+        leeway := opts.leeway_seconds;
+        if leeway < 0 then
+            leeway := 0;
+        end if;
+        if claims.has_exp and (opts.now_unix > (claims.exp + leeway)) then
+            return Err(JwtError.TokenExpired);
+        end if;
+        if claims.has_nbf and ((opts.now_unix + leeway) < claims.nbf) then
+            return Err(JwtError.TokenNotYetValid);
+        end if;
+    end if;
+
+    return Ok(claims);
+end VerifyHS256;
+
+pub function VerifyHS256Now(borrow token, secret: String) return Result<JwtClaims, JwtError> is
+var
+    opts: JwtVerifyOptions;
+begin
+    opts := DefaultVerifyOptions();
+    return VerifyHS256(borrow token, borrow secret, borrow opts);
+end VerifyHS256Now;
+
+end delsafe_jwt.
