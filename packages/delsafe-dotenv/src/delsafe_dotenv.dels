@@ -21,16 +21,16 @@ type
         entries: array of DotEnvEntry;
     end record;
 
-pub function Parse(borrow content: String) return Result<DotEnv, DotEnvError>;
-pub function LoadFile(borrow path: String) return Result<DotEnv, DotEnvError>;
-pub function EntryCount(borrow env: DotEnv) return Int32;
-pub function Has(borrow env: DotEnv; borrow key: String) return Bool;
-pub function Get(borrow env: DotEnv; borrow key: String) return Option<String>;
-pub function GetOr(borrow env: DotEnv; borrow key, fallback: String) return String;
-pub function GetInt(borrow env: DotEnv; borrow key: String) return Option<Int32>;
-pub function GetBool(borrow env: DotEnv; borrow key: String) return Option<Bool>;
-pub function ApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError>;
-pub function LoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError>;
+pub function DotEnvParse(borrow content: String) return Result<DotEnv, DotEnvError>;
+pub function DotEnvLoadFile(borrow path: String) return Result<DotEnv, DotEnvError>;
+pub function DotEnvCount(borrow env: DotEnv) return Int32;
+pub function DotEnvHas(borrow env: DotEnv; borrow key: String) return Bool;
+pub function DotEnvGet(borrow env: DotEnv; borrow key: String) return Option<String>;
+pub function DotEnvGetOr(borrow env: DotEnv; borrow key, fallback: String) return String;
+pub function DotEnvGetInt(borrow env: DotEnv; borrow key: String) return Option<Int32>;
+pub function DotEnvGetBool(borrow env: DotEnv; borrow key: String) return Option<Bool>;
+pub function DotEnvApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError>;
+pub function DotEnvLoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError>;
 pub function DotEnvErrorName(err: DotEnvError) return String;
 
 implementation
@@ -170,7 +170,7 @@ begin
     return -1;
 end FindEntryIndex;
 
-pub function Parse(borrow content: String) return Result<DotEnv, DotEnvError> is
+pub function DotEnvParse(borrow content: String) return Result<DotEnv, DotEnvError> is
 var
     normalized: String;
     lines: array of String;
@@ -227,9 +227,9 @@ begin
     end while;
 
     return Ok(DotEnv(entries: entries));
-end Parse;
+end DotEnvParse;
 
-pub function LoadFile(borrow path: String) return Result<DotEnv, DotEnvError> is
+pub function DotEnvLoadFile(borrow path: String) return Result<DotEnv, DotEnvError> is
 var
     raw: String;
 begin
@@ -237,20 +237,20 @@ begin
         return Err(DotEnvError.FileNotFound);
     end if;
     raw := ReadFile(borrow path);
-    return Parse(borrow raw);
-end LoadFile;
+    return DotEnvParse(borrow raw);
+end DotEnvLoadFile;
 
-pub function EntryCount(borrow env: DotEnv) return Int32 is
+pub function DotEnvCount(borrow env: DotEnv) return Int32 is
 begin
     return Int32(Length(borrow env.entries));
-end EntryCount;
+end DotEnvCount;
 
-pub function Has(borrow env: DotEnv; borrow key: String) return Bool is
+pub function DotEnvHas(borrow env: DotEnv; borrow key: String) return Bool is
 begin
     return FindEntryIndex(borrow env.entries, borrow key) >= 0;
-end Has;
+end DotEnvHas;
 
-pub function Get(borrow env: DotEnv; borrow key: String) return Option<String> is
+pub function DotEnvGet(borrow env: DotEnv; borrow key: String) return Option<String> is
 var
     idx: Int32;
 begin
@@ -259,9 +259,9 @@ begin
         return None;
     end if;
     return Some(env.entries[idx].env_val);
-end Get;
+end DotEnvGet;
 
-pub function GetOr(borrow env: DotEnv; borrow key, fallback: String) return String is
+pub function DotEnvGetOr(borrow env: DotEnv; borrow key, fallback: String) return String is
 var
     idx: Int32;
 begin
@@ -270,25 +270,25 @@ begin
         return fallback;
     end if;
     return env.entries[idx].env_val;
-end GetOr;
+end DotEnvGetOr;
 
-pub function GetInt(borrow env: DotEnv; borrow key: String) return Option<Int32> is
+pub function DotEnvGetInt(borrow env: DotEnv; borrow key: String) return Option<Int32> is
 var
     opt_s: Option<String>;
 begin
-    opt_s := Get(borrow env, borrow key);
+    opt_s := DotEnvGet(borrow env, borrow key);
     if not opt_s.is_some then
         return None;
     end if;
     return TryStrToInt(Trim(borrow opt_s.value));
-end GetInt;
+end DotEnvGetInt;
 
-pub function GetBool(borrow env: DotEnv; borrow key: String) return Option<Bool> is
+pub function DotEnvGetBool(borrow env: DotEnv; borrow key: String) return Option<Bool> is
 var
     opt_s: Option<String>;
     low: String;
 begin
-    opt_s := Get(borrow env, borrow key);
+    opt_s := DotEnvGet(borrow env, borrow key);
     if not opt_s.is_some then
         return None;
     end if;
@@ -300,9 +300,9 @@ begin
         return Some(false);
     end if;
     return None;
-end GetBool;
+end DotEnvGetBool;
 
-pub function ApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError> is
+pub function DotEnvApplyToEnv(borrow env: DotEnv; overwrite: Bool) return Result<Int32, DotEnvError> is
 var
     n, i, applied: Int32;
     k, v: String;
@@ -325,17 +325,17 @@ begin
         i := i + 1;
     end while;
     return Ok(applied);
-end ApplyToEnv;
+end DotEnvApplyToEnv;
 
-pub function LoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError> is
+pub function DotEnvLoadAndApply(borrow path: String; overwrite: Bool) return Result<Int32, DotEnvError> is
 var
     env_res: Result<DotEnv, DotEnvError>;
 begin
-    env_res := LoadFile(borrow path);
+    env_res := DotEnvLoadFile(borrow path);
     if not env_res.is_ok then
         return Err(env_res.error);
     end if;
-    return ApplyToEnv(borrow env_res.value, overwrite);
-end LoadAndApply;
+    return DotEnvApplyToEnv(borrow env_res.value, overwrite);
+end DotEnvLoadAndApply;
 
 end delsafe_dotenv.

@@ -23,42 +23,42 @@ begin
               "PORT=9090\r\n" +
               "EMPTY=\r\n";
 
-    parsed_res := Parse(borrow sample);
-    Assert(parsed_res.is_ok, "Expected Parse to succeed");
+    parsed_res := DotEnvParse(borrow sample);
+    Assert(parsed_res.is_ok, "Expected DotEnvParse to succeed");
     env_cfg := parsed_res.value;
 
-    Assert(EntryCount(borrow env_cfg) = 6, "Expected 6 deduplicated keys");
-    Assert(Has(borrow env_cfg, borrow "APP_NAME"), "Expected APP_NAME");
-    Assert(GetOr(borrow env_cfg, borrow "APP_NAME", borrow "default") = "SafiraAPI", "APP_NAME mismatch");
-    Assert(GetOr(borrow env_cfg, borrow "MISSING", borrow "fallback") = "fallback", "GetOr fallback mismatch");
+    Assert(DotEnvCount(borrow env_cfg) = 6, "Expected 6 deduplicated keys");
+    Assert(DotEnvHas(borrow env_cfg, borrow "APP_NAME"), "Expected APP_NAME");
+    Assert(DotEnvGetOr(borrow env_cfg, borrow "APP_NAME", borrow "default") = "SafiraAPI", "APP_NAME mismatch");
+    Assert(DotEnvGetOr(borrow env_cfg, borrow "MISSING", borrow "fallback") = "fallback", "DotEnvGetOr fallback mismatch");
 
     // Last key wins for duplicate keys
-    opt_i := GetInt(borrow env_cfg, borrow "PORT");
+    opt_i := DotEnvGetInt(borrow env_cfg, borrow "PORT");
     Assert(opt_i.is_some and (opt_i.value = 9090), "Expected PORT = 9090");
 
-    opt_b := GetBool(borrow env_cfg, borrow "DEBUG");
+    opt_b := DotEnvGetBool(borrow env_cfg, borrow "DEBUG");
     Assert(opt_b.is_some and opt_b.value, "Expected DEBUG = true");
 
-    opt_s := Get(borrow env_cfg, borrow "DOUBLE");
+    opt_s := DotEnvGet(borrow env_cfg, borrow "DOUBLE");
     Assert(opt_s.is_some and (opt_s.value = "hello\nworld \"quoted\""), "Double quote escape mismatch");
 
-    opt_s := Get(borrow env_cfg, borrow "SINGLE");
+    opt_s := DotEnvGet(borrow env_cfg, borrow "SINGLE");
     Assert(opt_s.is_some and (opt_s.value = "literal\\nnoescape # keep"), "Single quote literal mismatch");
 
-    opt_s := Get(borrow env_cfg, borrow "EMPTY");
+    opt_s := DotEnvGet(borrow env_cfg, borrow "EMPTY");
     Assert(opt_s.is_some and (opt_s.value = ""), "Expected empty value for EMPTY=");
 
     // Malformed lines and invalid keys return errors
-    parsed_res := Parse(borrow "NO_EQUALS_SIGN\n");
+    parsed_res := DotEnvParse(borrow "NO_EQUALS_SIGN\n");
     Assert((not parsed_res.is_ok) and (DotEnvErrorName(parsed_res.error) = "ParseError"), "Expected ParseError");
 
-    parsed_res := Parse(borrow "123BAD=val\n");
+    parsed_res := DotEnvParse(borrow "123BAD=val\n");
     Assert((not parsed_res.is_ok) and (DotEnvErrorName(parsed_res.error) = "InvalidKey"), "Expected InvalidKey");
 
-    parsed_res := LoadFile(borrow "__definitely_missing_dotenv_file__.env");
+    parsed_res := DotEnvLoadFile(borrow "__definitely_missing_dotenv_file__.env");
     Assert((not parsed_res.is_ok) and (DotEnvErrorName(parsed_res.error) = "FileNotFound"), "Expected FileNotFound");
 
-    // LoadFile + ApplyToEnv round-trip (overwrite=false vs overwrite=true)
+    // DotEnvLoadFile + DotEnvApplyToEnv round-trip (overwrite=false vs overwrite=true)
     tmp_file := GetTempDir() + "/delsafe_dotenv_phase78_test.env";
     w_ok := WriteFile(borrow tmp_file, borrow "DELSAFE_TEST_A=one\nDELSAFE_TEST_B=two\n");
     Assert(w_ok, "WriteFile temp .env failed");
@@ -66,12 +66,12 @@ begin
     Assert(SetEnv("DELSAFE_TEST_A", "existing"), "Preset env failed");
     UnsetEnv("DELSAFE_TEST_B");
 
-    apply_res := LoadAndApply(borrow tmp_file, false);
+    apply_res := DotEnvLoadAndApply(borrow tmp_file, false);
     Assert(apply_res.is_ok and (apply_res.value = 1), "Expected 1 var applied with overwrite=false");
     Assert(GetEnv("DELSAFE_TEST_A") = "existing", "Expected existing var preserved");
     Assert(GetEnv("DELSAFE_TEST_B") = "two", "Expected new var loaded");
 
-    apply_res := LoadAndApply(borrow tmp_file, true);
+    apply_res := DotEnvLoadAndApply(borrow tmp_file, true);
     Assert(apply_res.is_ok and (apply_res.value = 2), "Expected 2 vars applied with overwrite=true");
     Assert(GetEnv("DELSAFE_TEST_A") = "one", "Expected existing var overwritten");
 
